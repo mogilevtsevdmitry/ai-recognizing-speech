@@ -22,8 +22,17 @@ def listen(
     hotkey: Optional[str] = typer.Option(None, help="Hotkey (e.g. KEY_PAUSE, KEY_F8)"),
     mode: Optional[str] = typer.Option(None, help="Mode: toggle or hold"),
     device: Optional[str] = typer.Option(None, help="Audio input device"),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Enable debug logging"),
 ) -> None:
     """Start listening for hotkey to record and transcribe speech."""
+    if verbose:
+        import logging
+        logging.basicConfig(
+            level=logging.DEBUG,
+            format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
+            datefmt="%H:%M:%S",
+        )
+
     cfg = load_config()
     mdir = models_dir(cfg)
 
@@ -44,10 +53,22 @@ def listen(
     model_path = mdir / model_name
 
     if not is_model_downloaded(model_name, mdir):
+        from ai_stt.models.downloader import get_downloaded_models
+        available = get_downloaded_models(mdir)
         console.print(
-            f"[red]Model '{model_name}' is not downloaded.[/red]\n"
-            f"Download it first: stt model download {model_name}"
+            f"[red]Model '{model_name}' is not downloaded.[/red]"
         )
+        if available:
+            console.print(
+                f"[yellow]Downloaded models: {', '.join(available)}[/yellow]\n"
+                f"Switch model:   [bold]stt model use {available[0]}[/bold]\n"
+                f"Or use flag:    [bold]stt listen --model {available[0]}[/bold]\n"
+                f"Or download:    [bold]stt model download {model_name}[/bold]"
+            )
+        else:
+            console.print(
+                f"Download it first: [bold]stt model download {model_name}[/bold]"
+            )
         raise typer.Exit(code=1)
 
     # Write PID file

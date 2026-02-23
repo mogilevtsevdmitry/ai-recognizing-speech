@@ -56,6 +56,17 @@
 
 **1. Системные зависимости**
 
+Если вы не знаете, какой у вас дисплей-сервер (X11 или Wayland), установите пакет и выполните:
+```bash
+stt info
+```
+Эта команда покажет вашу платформу, дисплей-сервер и статус всех зависимостей.
+
+Или проверьте вручную:
+```bash
+echo $XDG_SESSION_TYPE
+```
+
 Для X11:
 ```bash
 sudo apt update
@@ -201,6 +212,7 @@ stt listen
 | `stt status`  | Показать статус слушателя (PID, модель, горячая клавиша)    |
 | `stt test`    | Записать тестовый фрагмент и транскрибировать его           |
 | `stt devices` | Показать список доступных аудиоустройств ввода              |
+| `stt info`    | Показать информацию о системе: ОС, дисплей-сервер, зависимости |
 
 ### Флаги команды `stt listen`
 
@@ -227,6 +239,9 @@ stt listen
 | `stt model download <name>` | Загрузить модель с HuggingFace Hub                 |
 | `stt model remove <name>`   | Удалить загруженную модель                         |
 | `stt model info <name>`     | Показать подробную информацию о модели             |
+| `stt model use <name>`      | Установить активную модель для распознавания       |
+| `stt model scan`            | Сканировать компьютер на уже скачанные модели Whisper |
+| `stt model link <name>`     | Подключить найденную совместимую модель через симлинк |
 
 ### Управление конфигурацией (`stt config`)
 
@@ -555,13 +570,25 @@ systemctl --user enable --now ydotool
 **Проблема:** `Model 'small' is not downloaded`
 
 **Решение:**
+
+Загрузите нужную модель:
 ```bash
 stt model download small
 ```
 
-Проверить статус загрузки всех моделей:
+Или переключитесь на уже скачанную:
+```bash
+stt model use tiny
+```
+
+Проверить статус загрузки всех моделей и какая активна:
 ```bash
 stt model list
+```
+
+Если вы уже скачивали модели Whisper для других приложений, можно найти их:
+```bash
+stt model scan
 ```
 
 ---
@@ -646,8 +673,9 @@ ai-stt/
         │   ├── __init__.py
         │   ├── config.py             # stt config show/set/reset/path
         │   ├── devices.py            # stt devices
+        │   ├── info.py               # stt info (системная информация)
         │   ├── listen.py             # stt listen / stop / status
-        │   ├── model.py              # stt model list/download/remove/info
+        │   ├── model.py              # stt model list/download/remove/info/use/scan/link
         │   ├── setup.py              # stt setup (мастер настройки)
         │   └── test.py               # stt test
         │
@@ -668,7 +696,8 @@ ai-stt/
         └── models/                   # Управление моделями
             ├── __init__.py
             ├── downloader.py         # Загрузка с HuggingFace Hub
-            └── registry.py           # Каталог моделей (имена, размеры, репозитории)
+            ├── registry.py           # Каталог моделей (имена, размеры, репозитории)
+            └── scanner.py            # Сканирование ФС на существующие модели Whisper
 ```
 
 ---

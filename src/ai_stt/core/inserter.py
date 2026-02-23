@@ -34,21 +34,49 @@ class TextInsertionBackend(ABC):
     def _paste(self) -> None:
         """Simulate paste keystroke."""
 
+    def save_active_window(self) -> None:
+        """Save which window/app is currently active (called when recording starts).
+
+        Override in platform backends that need to restore focus before pasting.
+        """
+
+    def _restore_active_window(self) -> None:
+        """Restore focus to the saved window/app before pasting.
+
+        Override in platform backends that need to restore focus.
+        """
+
     def insert_text(self, text: str) -> None:
         """Insert text at the current cursor position."""
         old_clipboard = None
         if self.restore_clipboard:
             old_clipboard = self._save_clipboard()
+            logger.debug("Saved old clipboard (%s)",
+                         f"{len(old_clipboard)} chars" if old_clipboard else "empty")
 
         try:
             self._set_clipboard(text)
+            logger.debug("Clipboard set to %d chars", len(text))
+
+            # Verify clipboard was actually set
+            verify = self._save_clipboard()
+            if verify and verify == text:
+                logger.debug("Clipboard verified OK")
+            else:
+                logger.warning("Clipboard verification failed: got %d chars, expected %d",
+                               len(verify) if verify else 0, len(text))
+
+            self._restore_active_window()
             time.sleep(self.paste_delay_ms / 1000)
+            logger.debug("Sending paste keystroke...")
             self._paste()
-            time.sleep(0.1)  # Wait for paste to complete
+            time.sleep(0.15)  # Wait for paste to complete
+            logger.debug("Paste keystroke sent")
         finally:
             if self.restore_clipboard and old_clipboard is not None:
-                time.sleep(0.05)
+                time.sleep(0.1)
                 self._set_clipboard(old_clipboard)
+                logger.debug("Restored old clipboard")
 
         logger.info("Text inserted (%d chars)", len(text))
 
@@ -140,7 +168,59 @@ class WaylandBackend(TextInsertionBackend):
 # ---------------------------------------------------------------------------
 
 class MacOSBackend(TextInsertionBackend):
-    """Text insertion for macOS using pbcopy/pbpaste + osascript (Cmd+V)."""
+    """Text insertion for macOS using pbcopy/pbpaste + Quartz Cmd+V.
+
+    Saves the frontmost application when recording starts, and re-activates it
+    before pasting so text goes into the correct window (not the terminal
+    running stt listen).
+
+    Paste hierarchy (tries each, falls back on failure):
+      1. Quartz CGEventPost — posts Cmd+V at HID level to the frontmost app
+      2. AppleScript — requires Automation permission for System Events
+      3. pynput Controller — last resort, may target wrong process
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._saved_app_bundle: str | None = None
+
+    def save_active_window(self) -> None:
+        """Remember the frontmost application (called when recording starts)."""
+        try:
+            # Get bundle identifier of the frontmost app — doesn't need Automation perms
+            result = subprocess.run(
+                [
+                    "osascript", "-e",
+                    'tell application "System Events" to get bundle identifier '
+                    'of first application process whose frontmost is true',
+                ],
+                capture_output=True, text=True, timeout=2,
+            )
+            if result.returncode == 0 and result.stdout.strip():
+                self._saved_app_bundle = result.stdout.strip()
+                logger.info("Saved frontmost app: %s", self._saved_app_bundle)
+            else:
+                self._saved_app_bundle = None
+                logger.warning("Could not get frontmost app: %s", result.stderr.strip())
+        except (subprocess.TimeoutExpired, FileNotFoundError) as e:
+            logger.warning("Could not save frontmost app: %s", e)
+            self._saved_app_bundle = None
+
+    def _restore_active_window(self) -> None:
+        """Activate the previously saved application before pasting."""
+        if not self._saved_app_bundle:
+            logger.debug("No saved app to restore")
+            return
+        try:
+            # 'open -b' activates an app by bundle ID — no special perms needed
+            subprocess.run(
+                ["open", "-b", self._saved_app_bundle],
+                capture_output=True, timeout=3,
+            )
+            logger.info("Activated app: %s", self._saved_app_bundle)
+            time.sleep(0.3)  # Give the app time to come to front
+        except (subprocess.TimeoutExpired, FileNotFoundError) as e:
+            logger.warning("Could not activate app %s: %s", self._saved_app_bundle, e)
 
     def _save_clipboard(self) -> str | None:
         try:
@@ -156,9 +236,72 @@ class MacOSBackend(TextInsertionBackend):
         subprocess.run(["pbcopy"], input=text, text=True, timeout=2)
 
     def _paste(self) -> None:
-        # Use osascript to simulate Cmd+V
-        script = 'tell application "System Events" to keystroke "v" using command down'
-        subprocess.run(["osascript", "-e", script], timeout=2)
+        try:
+            self._paste_quartz()
+        except Exception as e:
+            logger.warning("Quartz paste failed (%s), trying AppleScript", e)
+            try:
+                self._paste_applescript()
+            except Exception as e2:
+                logger.warning("AppleScript paste failed (%s), falling back to pynput", e2)
+                self._paste_pynput()
+
+    @staticmethod
+    def _paste_quartz() -> None:
+        """Simulate Cmd+V via Quartz CGEventPost — posts to the frontmost app."""
+        from Quartz import (
+            CGEventCreateKeyboardEvent,
+            CGEventPost,
+            CGEventSetFlags,
+            CGEventSourceCreate,
+            kCGEventFlagMaskCommand,
+            kCGEventSourceStateHIDSystemState,
+            kCGHIDEventTap,
+        )
+
+        # macOS virtual keycode for 'v' is 9
+        V_KEYCODE = 9
+
+        # Create a proper event source (HID system state)
+        source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState)
+
+        # Key down with Cmd modifier
+        event_down = CGEventCreateKeyboardEvent(source, V_KEYCODE, True)
+        CGEventSetFlags(event_down, kCGEventFlagMaskCommand)
+        CGEventPost(kCGHIDEventTap, event_down)
+
+        time.sleep(0.05)  # Allow key-down to be processed before key-up
+
+        # Key up
+        event_up = CGEventCreateKeyboardEvent(source, V_KEYCODE, False)
+        CGEventSetFlags(event_up, kCGEventFlagMaskCommand)
+        CGEventPost(kCGHIDEventTap, event_up)
+
+        logger.debug("Cmd+V sent via Quartz CGEventPost (HID system source)")
+
+    @staticmethod
+    def _paste_applescript() -> None:
+        """Fallback: simulate Cmd+V via osascript — requires Automation permission."""
+        subprocess.run(
+            [
+                "osascript", "-e",
+                'tell application "System Events" to keystroke "v" using command down',
+            ],
+            capture_output=True, timeout=3,
+        )
+        logger.debug("Cmd+V sent via AppleScript")
+
+    @staticmethod
+    def _paste_pynput() -> None:
+        """Last resort fallback: simulate Cmd+V via pynput."""
+        from pynput.keyboard import Controller, Key
+
+        kb = Controller()
+        kb.press(Key.cmd)
+        kb.press('v')
+        kb.release('v')
+        kb.release(Key.cmd)
+        logger.debug("Cmd+V sent via pynput")
 
 
 # ---------------------------------------------------------------------------

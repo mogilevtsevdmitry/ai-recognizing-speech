@@ -25,10 +25,22 @@ def test(
     model_name = model or cfg.general.model
 
     if not is_model_downloaded(model_name, mdir):
+        from ai_stt.models.downloader import get_downloaded_models
+        available = get_downloaded_models(mdir)
         console.print(
-            f"[red]Model '{model_name}' is not downloaded.[/red]\n"
-            f"Download it first: stt model download {model_name}"
+            f"[red]Model '{model_name}' is not downloaded.[/red]"
         )
+        if available:
+            console.print(
+                f"[yellow]Downloaded models: {', '.join(available)}[/yellow]\n"
+                f"Switch model:   [bold]stt model use {available[0]}[/bold]\n"
+                f"Or use flag:    [bold]stt test --model {available[0]}[/bold]\n"
+                f"Or download:    [bold]stt model download {model_name}[/bold]"
+            )
+        else:
+            console.print(
+                f"Download it first: [bold]stt model download {model_name}[/bold]"
+            )
         raise typer.Exit(code=1)
 
     from ai_stt.core.audio import AudioRecorder

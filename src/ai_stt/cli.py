@@ -4,6 +4,7 @@ import typer
 
 from ai_stt.commands import config as config_cmd
 from ai_stt.commands import devices as devices_cmd
+from ai_stt.commands import info as info_cmd
 from ai_stt.commands import listen as listen_cmd
 from ai_stt.commands import model as model_cmd
 from ai_stt.commands import setup as setup_cmd
@@ -23,6 +24,7 @@ app.command("status")(listen_cmd.status)
 app.command("devices")(devices_cmd.devices)
 app.command("test")(test_cmd.test)
 app.command("setup")(setup_cmd.setup)
+app.command("info")(info_cmd.info)
 
 
 if __name__ == "__main__":
