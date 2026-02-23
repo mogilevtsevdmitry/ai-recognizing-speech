@@ -1,0 +1,12 @@
+[Unit]
+Description=AI Speech-to-Text Listener
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=stt listen
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
